@@ -45,8 +45,8 @@ void main() {
         final version = await system.init(() => app!.getDeviceInfo());
         final container = await bootstrap.init(version);
         await FlClashHttpOverrides.trustCoreRoots();
-        await eldenVpnServer.instance.init();
-        await eldenVpnServer.instance.start();
+        await EldenVpnServer.instance.init();
+        await EldenVpnServer.instance.start();
         HttpOverrides.global = FlClashHttpOverrides(container);
         request.attach(
           proxyFor: (uri) => FlClashHttpOverrides.findProxyFor(container, uri),

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/eldenvpn_login.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -55,10 +56,16 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
           BaseNavigator.push(context, const ProfileResourcesView()),
       tooltip: context.appLocalizations.profileResources,
     );
+    final eldenVpnLogin = IconButtonData(
+      glyph: AppGlyphs.account,
+      onPressed: () => showEldenVpnLoginDialog(context),
+      tooltip: 'EldenVPN Login',
+    );
     if (profiles.isEmpty) {
-      return [resources];
+      return [eldenVpnLogin, resources];
     }
     return [
+      eldenVpnLogin,
       if (!mobile)
         IconButtonData(
           glyph: AppGlyphs.sync,

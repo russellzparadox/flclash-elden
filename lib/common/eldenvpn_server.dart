@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:fl_clash/common/eldenvpn_config.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Local HTTP server embedded in FlClash.
 ///
 /// Serves a fresh Clash profile at http://127.0.0.1:18080/flclash.yaml.
-/// Every request logs in to the EldenVPN panel (if needed), fetches the current
-/// VLESS UUID from /api/server-config and injects it into the cached profile
-/// template, so rotations of the panel UUID are handled inside FlClash.
+/// Credentials are entered in the app (Profiles -> EldenVPN Login) and stored
+/// in SharedPreferences. Every request logs in to the EldenVPN panel, fetches
+/// the current VLESS UUID from /api/server-config and injects it into the
+/// cached profile template, so rotations of the panel UUID are handled inside
+/// FlClash.
 class EldenVpnServer {
   EldenVpnServer._();
 
@@ -24,6 +28,10 @@ class EldenVpnServer {
   static const String _gistUrl =
       'https://gist.githubusercontent.com/russellzparadox/70d4dc01c07dac9a364019e8a624cf66/raw/flclash.yaml';
 
+  static const String _prefUser = 'eldenvpn_user';
+  static const String _prefPass = 'eldenvpn_pass';
+  static const String _prefDevice = 'eldenvpn_device_id';
+
   HttpClient? _client;
   HttpServer? _server;
   Timer? _templateTimer;
@@ -33,10 +41,18 @@ class EldenVpnServer {
   String? _lastUuid;
   String? _lastYaml;
   int? _port;
+  String _username = '';
+  String _password = '';
+  String _deviceId = '';
+  bool _credsLoaded = false;
   DateTime _lastUuidFetch = DateTime.fromMillisecondsSinceEpoch(0);
   bool _refreshingTemplate = false;
 
   int? get port => _port;
+  String get profileUrl => 'http://127.0.0.1:${_port ?? 18080}/flclash.yaml';
+  String get statusUrl => 'http://127.0.0.1:${_port ?? 18080}/health';
+  bool get hasToken => _token != null;
+  String? get lastUuid => _lastUuid;
 
   /// Creates the direct [HttpClient] before FlClash installs its core proxy
   /// [HttpOverrides], and loads the embedded profile template.
@@ -47,6 +63,85 @@ class EldenVpnServer {
       _lastUuid = _extractUuidFromYaml(_template) ?? eldenVpnSeedUuid;
       _lastYaml = _applyUuid(_template, _lastUuid!);
     } catch (_) {}
+    await _loadCreds();
+  }
+
+  Future<void> _loadCreds() async {
+    if (_credsLoaded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _username = prefs.getString(_prefUser) ?? '';
+      _password = prefs.getString(_prefPass) ?? '';
+      _deviceId = prefs.getString(_prefDevice) ?? '';
+      if (_deviceId.isEmpty) {
+        _deviceId = _newDeviceId();
+        await prefs.setString(_prefDevice, _deviceId);
+      }
+    } catch (_) {}
+    _credsLoaded = true;
+  }
+
+  String _newDeviceId() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
+  Future<bool> hasCredentials() async {
+    await _loadCreds();
+    return _username.isNotEmpty && _password.isNotEmpty;
+  }
+
+  Future<String> savedUsername() async {
+    await _loadCreds();
+    return _username;
+  }
+
+  /// Validates a username/password against the panel, stores it in
+  /// SharedPreferences and tries to fetch the current UUID.
+  Future<Map<String, dynamic>> loginAndSave(String username, String password) async {
+    _username = username.trim();
+    _password = password;
+    _token = null;
+    _baseIndex = 0;
+    if (_deviceId.isEmpty) _deviceId = _newDeviceId();
+    if (_client == null) {
+      _client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    }
+    final ok = await _login();
+    if (!ok) {
+      return {
+        'ok': false,
+        'error': 'Login failed. Check the username and password.',
+      };
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefUser, _username);
+      await prefs.setString(_prefPass, _password);
+      await prefs.setString(_prefDevice, _deviceId);
+    } catch (_) {}
+    _credsLoaded = true;
+    String? uuid;
+    try {
+      uuid = await _fetchLiveUuid();
+    } catch (_) {}
+    if (uuid != null && uuid.isNotEmpty) {
+      _lastUuid = uuid;
+      _lastUuidFetch = DateTime.now();
+      _lastYaml = _applyUuid(_template, uuid);
+      return {'ok': true, 'uuid': uuid};
+    }
+    return {
+      'ok': true,
+      'uuid': _lastUuid,
+      'warning': 'Logged in, but the server config endpoint did not return a config yet. '
+          'The app will retry automatically when FlClash updates the profile.',
+    };
   }
 
   Future<void> start() async {
@@ -98,6 +193,7 @@ class EldenVpnServer {
           'hasTemplate': _template.isNotEmpty,
           'hasLiveUuid': _lastUuid != null,
           'hasToken': _token != null,
+          'hasCredentials': _username.isNotEmpty && _password.isNotEmpty,
         }));
         await response.close();
         return;
@@ -113,9 +209,10 @@ class EldenVpnServer {
   }
 
   Future<String?> _getYaml() async {
+    await _loadCreds();
     var uuid = _lastUuid;
     final now = DateTime.now();
-    if (now.difference(_lastUuidFetch).inSeconds >= 5) {
+    if (_username.isNotEmpty && _password.isNotEmpty && now.difference(_lastUuidFetch).inSeconds >= 5) {
       try {
         final live = await _fetchLiveUuid();
         if (live != null && live.isNotEmpty) {
@@ -138,7 +235,7 @@ class EldenVpnServer {
     final result = await _api(
       '/api/server-config',
       'POST',
-      {'server_id': eldenVpnFirstServerId, 'device_id': eldenVpnDeviceId},
+      {'server_id': eldenVpnFirstServerId, 'device_id': _deviceId},
     );
     if (result == null) return null;
     final status = result['status'];
@@ -171,6 +268,7 @@ class EldenVpnServer {
   }) async {
     final client = _client;
     if (client == null) return null;
+    if (_username.isEmpty || _password.isEmpty) return null;
     if (_token == null) {
       final ok = await _login();
       if (!ok) return null;
@@ -215,6 +313,9 @@ class EldenVpnServer {
           await Future<void>.delayed(const Duration(seconds: 3));
           continue;
         }
+        if (response.statusCode == 503 && text.contains('subscription_unavailable')) {
+          return {'status': 503, 'data': data};
+        }
         if (response.statusCode >= 502 && response.statusCode <= 504) {
           _baseIndex++;
           continue;
@@ -231,6 +332,7 @@ class EldenVpnServer {
   Future<bool> _login() async {
     final client = _client;
     if (client == null) return false;
+    if (_username.isEmpty || _password.isEmpty) return false;
     for (var i = 0; i < _bases.length; i++) {
       final base = _bases[(_baseIndex + i) % _bases.length];
       try {
@@ -241,9 +343,9 @@ class EldenVpnServer {
         request.headers.set('Accept', 'application/json');
         request.headers.set('User-Agent', 'FlClash-EldenVPN/1.0');
         request.write(jsonEncode({
-          'username': eldenVpnUsername,
-          'password': eldenVpnPassword,
-          'device_id': eldenVpnDeviceId,
+          'username': _username,
+          'password': _password,
+          'device_id': _deviceId,
           'device_name': 'FlClash EldenVPN',
         }));
         final response = await request.close().timeout(const Duration(seconds: 15));

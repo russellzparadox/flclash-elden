@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:fl_clash/bootstrap.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/eldenvpn_server.dart';
+import 'package:fl_clash/features/eldenvpn_login.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
@@ -72,6 +74,12 @@ class ApplicationState extends ConsumerState<Application> {
     WidgetsBinding.instance.addPostFrameCallback((timeStamp) async {
       if (globalState.navigatorKey.currentContext != null) {
         await bootstrap.attach();
+        if (!await EldenVpnServer.instance.hasCredentials()) {
+          final ctx = globalState.navigatorKey.currentContext;
+          if (ctx != null && ctx.mounted) {
+            unawaited(showEldenVpnLoginDialog(ctx));
+          }
+        }
       } else {
         exit(0);
       }

@@ -208,8 +208,8 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
     final confirmed = await dialogs.showCommonDialog<bool>(
       context: context,
       child: AlertDialog(
-        title: const Text('Sign out device?'),
-        content: Text(
+        title: 'Sign out device?',
+        child: Text(
           '$name will be signed out from your EldenVPN account and disconnected.',
         ),
         actions: [
@@ -392,7 +392,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
               ),
             ),
             if (_accountLoading)
-              const SizedBox(
+              SizedBox(
                 width: 16,
                 height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2),
@@ -463,7 +463,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
               GestureDetector(
                 onTap: _refreshAccount,
                 child: _accountLoading
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 16,
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
@@ -567,7 +567,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
     final profileUrl = EldenVpnServer.instance.profileUrl;
     final loggedIn = _account != null;
     return AlertDialog(
-      title: const Text('EldenVPN Account'),
+      title: 'EldenVPN Account',
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
@@ -814,7 +814,7 @@ class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
             GestureDetector(
               onTap: _refresh,
               child: _loading
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),

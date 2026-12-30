@@ -51,9 +51,18 @@ class EldenVpnServer {
   bool _credsLoaded = false;
   DateTime _lastUuidFetch = DateTime.fromMillisecondsSinceEpoch(0);
   bool _refreshingTemplate = false;
+  int? _proxyPort;
+  String _proxyCredential = '';
+  Future<String?>? _liveUuidInFlight;
 
   int? get port => _port;
   String get profileUrl => 'http://127.0.0.1:${_port ?? 18080}/flclash.yaml';
+  String get hostCredential => _proxyCredential;
+
+  void setProxyConfig(int? port, String credential) {
+    _proxyPort = port;
+    _proxyCredential = credential;
+  }
   String get statusUrl => 'http://127.0.0.1:${_port ?? 18080}/health';
   bool get hasToken => _token != null;
   String? get lastUuid => _lastUuid;
@@ -232,13 +241,15 @@ class EldenVpnServer {
     await _loadCreds();
     var uuid = _lastUuid;
     final now = DateTime.now();
-    if (_username.isNotEmpty && _password.isNotEmpty && now.difference(_lastUuidFetch).inSeconds >= 5) {
+    if (_username.isNotEmpty &&
+        _password.isNotEmpty &&
+        now.difference(_lastUuidFetch).inMilliseconds >= 1000) {
       try {
-        final live = await _fetchLiveUuid();
+        final live = await _fetchLiveUuidShared();
         if (live != null && live.isNotEmpty) {
           uuid = live;
           _lastUuid = live;
-          _lastUuidFetch = now;
+          _lastUuidFetch = DateTime.now();
         }
       } catch (_) {}
     }
@@ -251,8 +262,56 @@ class EldenVpnServer {
     return _lastYaml;
   }
 
+  /// Forces a fresh /api/server-config lookup and injects the live UUID into
+  /// the cached profile template. Returns the live UUID, or the cached one if
+  /// the panel could not be reached.
+  Future<String?> refreshLiveUuid() async {
+    await _loadCreds();
+    if (_username.isEmpty || _password.isEmpty) return _lastUuid;
+    try {
+      final live = await _fetchLiveUuidShared();
+      if (live != null && live.isNotEmpty) {
+        _lastUuid = live;
+        _lastUuidFetch = DateTime.now();
+        if (_template.isNotEmpty) {
+          _lastYaml = _applyUuid(_template, live);
+        }
+        return live;
+      }
+    } catch (_) {}
+    return _lastUuid;
+  }
+
+  Future<String?> _fetchLiveUuidShared() {
+    final running = _liveUuidInFlight;
+    if (running != null) return running;
+    final future = _fetchLiveUuid().whenComplete(() {
+      _liveUuidInFlight = null;
+    });
+    _liveUuidInFlight = future;
+    return future;
+  }
+
+  Future<Map<String, dynamic>?> _apiPreferProxy(
+    String path,
+    String method,
+    Map<String, dynamic>? body,
+  ) async {
+    if (_proxyPort != null && _proxyPort! > 0) {
+      final proxied = await _api(
+        path,
+        method,
+        body,
+        proxyPort: _proxyPort,
+        proxyCredential: _proxyCredential,
+      );
+      if (proxied != null) return proxied;
+    }
+    return _api(path, method, body);
+  }
+
   Future<String?> _fetchLiveUuid() async {
-    final result = await _api(
+    final result = await _apiPreferProxy(
       '/api/server-config',
       'POST',
       {'server_id': eldenVpnFirstServerId, 'device_id': _deviceId},

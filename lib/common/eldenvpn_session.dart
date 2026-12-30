@@ -70,6 +70,10 @@ class EldenVpnSession {
         patchClashConfigProvider.select((state) => state.mixedPort),
       );
       _proxyCredential = ref.read(hostCredentialProvider);
+      EldenVpnServer.instance.setProxyConfig(
+        _mixedPort,
+        _proxyCredential ?? '',
+      );
     } catch (_) {}
   }
 
@@ -158,7 +162,15 @@ class EldenVpnSession {
       final cfg = data['config'];
       if (cfg is String) {
         final uuid = _uuidFromConfig(cfg);
-        if (uuid != null) server.applyLiveUuid(uuid);
+        if (uuid != null) {
+          server.applyLiveUuid(uuid);
+          unawaited(
+            EldenVpnSync.instance.ensureFreshProfile(
+              refreshUuid: false,
+              forceApply: false,
+            ),
+          );
+        }
       }
       _connectedProxy = selected;
       _lastUp = 0;

@@ -457,6 +457,7 @@ class ProxiesAction extends _$ProxiesAction {
     List<_DelayTestBatch> batches, {
     bool queued = true,
   }) async {
+    await EldenVpnSync.instance.ensureFreshProfile();
     final targets = _resolveDelayTestTargets(batches);
     if (targets.isEmpty) {
       return;

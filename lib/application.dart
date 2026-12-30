@@ -68,9 +68,24 @@ class ApplicationState extends ConsumerState<Application> {
       ? ProcessSignal.sigterm.watch()
       : null;
 
+  void _syncEldenVpnProxy() {
+    try {
+      EldenVpnServer.instance.setProxyConfig(
+        ref.read(patchClashConfigProvider.select((state) => state.mixedPort)),
+        ref.read(hostCredentialProvider),
+      );
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
+    _syncEldenVpnProxy();
+    ref.listenManual(
+      patchClashConfigProvider.select((state) => state.mixedPort),
+      (_, _) => _syncEldenVpnProxy(),
+    );
+    ref.listenManual(hostCredentialProvider, (_, _) => _syncEldenVpnProxy());
     ref.listenManual(isStartProvider, (prev, next) {
       if (next && prev != true) {
         unawaited(EldenVpnSession.instance.onConnect(ref));

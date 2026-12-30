@@ -5,6 +5,7 @@ class CommonAction extends _$CommonAction {
   CoreController get _core => ref.read(coreHandlerProvider);
   StreamSubscription<TrafficSample>? _trafficSubscription;
   var _trafficFeed = TrafficFeed.off;
+  var _toggling = false;
 
   @override
   void build() {
@@ -17,29 +18,43 @@ class CommonAction extends _$CommonAction {
   }
 
   void toggleRunning() {
+    if (_toggling) return;
     final running = !ref.read(isStartProvider);
-    if (!ref.read(isDeveloperBuildProvider) && _core.androidService != null) {
-      final view = ref.read(androidServiceViewProvider);
-      if (running && (!view.known || view.animation == true)) return;
-      ref.read(androidServiceViewProvider.notifier).animate(running);
-    }
-    if (running && ref.read(coreStatusProvider) == CoreStatus.disconnected) {
-      ref.read(setupActionProvider.notifier).resumeOnRestart();
+    unawaited(_toggleRunning(running));
+  }
+
+  Future<void> _toggleRunning(bool running) async {
+    _toggling = true;
+    try {
+      if (running) {
+        await EldenVpnSync.instance.ensureFreshProfile();
+        if (ref.read(isStartProvider)) return;
+      }
+      if (!ref.read(isDeveloperBuildProvider) && _core.androidService != null) {
+        final view = ref.read(androidServiceViewProvider);
+        if (running && (!view.known || view.animation == true)) return;
+        ref.read(androidServiceViewProvider.notifier).animate(running);
+      }
+      if (running && ref.read(coreStatusProvider) == CoreStatus.disconnected) {
+        ref.read(setupActionProvider.notifier).resumeOnRestart();
+        unawaited(
+          globalState.safeRun(ref.read(coreActionProvider.notifier).restartCore),
+        );
+        return;
+      }
       unawaited(
-        globalState.safeRun(ref.read(coreActionProvider.notifier).restartCore),
+        globalState.safeRun(
+          () => ref
+              .read(setupActionProvider.notifier)
+              .setRunning(
+                running,
+                initialize: running && !ref.read(initProvider),
+              ),
+        ),
       );
-      return;
+    } finally {
+      _toggling = false;
     }
-    unawaited(
-      globalState.safeRun(
-        () => ref
-            .read(setupActionProvider.notifier)
-            .setRunning(
-              running,
-              initialize: running && !ref.read(initProvider),
-            ),
-      ),
-    );
   }
 
   void updateSpeedStatistics() {

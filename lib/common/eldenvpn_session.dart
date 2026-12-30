@@ -1,0 +1,192 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fl_clash/common/compute.dart';
+import 'package:fl_clash/common/eldenvpn_server.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Mirrors the official EldenVPN connect lifecycle:
+/// /api/connect on VPN start, /api/heartbeat every heartbeat_seconds while
+/// connected, /api/disconnect (after a final heartbeat) on VPN stop.
+class EldenVpnSession {
+  EldenVpnSession._();
+
+  static final EldenVpnSession instance = EldenVpnSession._();
+
+  int? _sessionId;
+  Timer? _timer;
+  int _heartbeatSeconds = 60;
+  num _lastUp = 0;
+  num _lastDown = 0;
+  bool _starting = false;
+  String? _connectedProxy;
+
+  int? get sessionId => _sessionId;
+
+  String? _uuidFromConfig(String raw) {
+    try {
+      final cfg = jsonDecode(raw);
+      if (cfg is Map && cfg['outbounds'] is List) {
+        for (final outbound in cfg['outbounds'] as List) {
+          if (outbound is Map && outbound['protocol'] == 'vless') {
+            final vnext = outbound['settings']?['vnext'];
+            if (vnext is List && vnext.isNotEmpty) {
+              final users = vnext.first['users'];
+              if (users is List && users.isNotEmpty && users.first['id'] is String) {
+                return users.first['id'] as String;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? _resolveSelectedProxy(WidgetRef ref) {
+    try {
+      final groups = ref.read(groupsProvider);
+      final selectedMap = ref.read(selectedMapProvider);
+      final name = computeRealSelectedProxyState(
+        '🚀 Proxy',
+        groups: groups,
+        selectedMap: selectedMap,
+      ).proxyName;
+      return name.isEmpty ? null : name;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> onConnect(WidgetRef ref) async {
+    if (_starting) return;
+    _starting = true;
+    try {
+      // Give the core a moment to publish groups/selections.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (!ref.read(isStartProvider)) return;
+      final server = EldenVpnServer.instance;
+      await server.ensureCredentials();
+      if (!await server.hasCredentials()) return;
+
+      var selected = _resolveSelectedProxy(ref);
+      for (var i = 0; selected == null && i < 5; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        selected = _resolveSelectedProxy(ref);
+      }
+      if (selected == null) return;
+      final matches = RegExp(r'\((\d+)\)').allMatches(selected);
+      if (matches.isEmpty) return;
+      final serverId = int.parse(matches.last.group(1)!);
+
+      // Close any previous panel session first.
+      final oldSession = _sessionId;
+      if (oldSession != null) {
+        _timer?.cancel();
+        _timer = null;
+        _sessionId = null;
+        await server.rawApi('/api/disconnect', 'POST', {
+          'device_id': server.deviceIdValue,
+          'session_id': oldSession,
+        });
+      }
+
+      final result = await server.rawApi('/api/connect', 'POST', {
+        'server_id': serverId,
+        'device_id': server.deviceIdValue,
+        'platform': 'android',
+        'device_name': Platform.localHostname,
+        'app_version': '4.0.1',
+      });
+      if (result == null || result['status'] != 200) return;
+      final data = result['data'];
+      if (data is! Map) return;
+      final sessionId = data['session_id'];
+      if (sessionId is int && sessionId > 0) {
+        _sessionId = sessionId;
+      }
+      final hb = data['heartbeat_seconds'];
+      _heartbeatSeconds = ((hb is num ? hb.toInt() : 60)).clamp(20, 180);
+      final cfg = data['config'];
+      if (cfg is String) {
+        final uuid = _uuidFromConfig(cfg);
+        if (uuid != null) server.applyLiveUuid(uuid);
+      }
+      _connectedProxy = selected;
+      _lastUp = 0;
+      _lastDown = 0;
+      _timer?.cancel();
+      _timer = Timer.periodic(
+        Duration(seconds: _heartbeatSeconds),
+        (_) => unawaited(_sendHeartbeat(ref)),
+      );
+    } catch (_) {
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> onDisconnect(WidgetRef ref) async {
+    _timer?.cancel();
+    _timer = null;
+    _connectedProxy = null;
+    final sessionId = _sessionId;
+    _sessionId = null;
+    if (sessionId == null) return;
+    try {
+      final server = EldenVpnServer.instance;
+      await server.ensureCredentials();
+      await _sendHeartbeatFor(ref, sessionId, finalBeat: true);
+      await server.rawApi('/api/disconnect', 'POST', {
+        'device_id': server.deviceIdValue,
+        'session_id': sessionId,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _sendHeartbeat(WidgetRef ref) async {
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+    await _sendHeartbeatFor(ref, sessionId, finalBeat: false);
+  }
+
+  Future<void> _sendHeartbeatFor(
+    WidgetRef ref,
+    int sessionId, {
+    required bool finalBeat,
+  }) async {
+    final server = EldenVpnServer.instance;
+    await server.ensureCredentials();
+    var up = _lastUp;
+    var down = _lastDown;
+    try {
+      final traffic = ref.read(totalTrafficProvider);
+      up = traffic.up;
+      down = traffic.down;
+    } catch (_) {}
+    if (up < _lastUp) _lastUp = 0;
+    if (down < _lastDown) _lastDown = 0;
+    final dUp = (up - _lastUp).clamp(0, 1 << 60);
+    final dDown = (down - _lastDown).clamp(0, 1 << 60);
+    _lastUp = up;
+    _lastDown = down;
+    final result = await server.rawApi('/api/heartbeat', 'POST', {
+      'device_id': server.deviceIdValue,
+      'bytes_up': dUp,
+      'bytes_down': dDown,
+      'session_id': sessionId,
+      'total_up': up,
+      'total_down': down,
+    });
+    if (!finalBeat && result != null && result['status'] == 200) {
+      final data = result['data'];
+      if (data is Map && data['valid'] == false) {
+        _sessionId = null;
+        _timer?.cancel();
+        _timer = null;
+      }
+    }
+  }
+}

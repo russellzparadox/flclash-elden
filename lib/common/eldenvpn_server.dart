@@ -366,6 +366,26 @@ class EldenVpnServer {
     return false;
   }
 
+  String get deviceIdValue => _deviceId;
+
+  Future<void> ensureCredentials() => _loadCreds();
+
+  Future<Map<String, dynamic>?> rawApi(
+    String path,
+    String method,
+    Map<String, dynamic>? body,
+  ) =>
+      _api(path, method, body);
+
+  void applyLiveUuid(String uuid) {
+    if (uuid.isEmpty) return;
+    _lastUuid = uuid;
+    _lastUuidFetch = DateTime.now();
+    if (_template.isNotEmpty) {
+      _lastYaml = _applyUuid(_template, uuid);
+    }
+  }
+
   /// Pulls the latest generated FlClash profile from the updater gist in the
   /// background. Falls back to the embedded template when unreachable.
   Future<void> _refreshTemplateOnce() async {

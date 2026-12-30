@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:fl_clash/bootstrap.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/eldenvpn_server.dart';
+import 'package:fl_clash/common/eldenvpn_session.dart';
 import 'package:fl_clash/features/eldenvpn_login.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -70,10 +71,20 @@ class ApplicationState extends ConsumerState<Application> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual(isStartProvider, (prev, next) {
+      if (next && prev != true) {
+        unawaited(EldenVpnSession.instance.onConnect(ref));
+      } else if (!next && prev == true) {
+        unawaited(EldenVpnSession.instance.onDisconnect(ref));
+      }
+    });
     SystemNavigator.setFrameworkHandlesBack(true);
     WidgetsBinding.instance.addPostFrameCallback((timeStamp) async {
       if (globalState.navigatorKey.currentContext != null) {
         await bootstrap.attach();
+        if (ref.read(isStartProvider)) {
+          unawaited(EldenVpnSession.instance.onConnect(ref));
+        }
         if (!await EldenVpnServer.instance.hasCredentials()) {
           final ctx = globalState.navigatorKey.currentContext;
           if (ctx != null && ctx.mounted) {

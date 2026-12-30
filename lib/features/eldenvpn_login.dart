@@ -1,13 +1,15 @@
 import 'dart:async';
 
+import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/eldenvpn_server.dart';
-import 'package:flutter/material.dart';
+import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 Future<void> showEldenVpnLoginDialog(BuildContext context) {
-  return showDialog<void>(
+  return dialogs.showCommonDialog<void>(
     context: context,
-    builder: (_) => const EldenVpnLoginDialog(),
+    child: const EldenVpnLoginDialog(),
   );
 }
 
@@ -35,7 +37,7 @@ class _EldenVpnLoginDialogState extends State<EldenVpnLoginDialog> {
   Future<void> _loadSaved() async {
     final user = await EldenVpnServer.instance.savedUsername();
     if (!mounted) return;
-    if (user.isNotEmpty) {
+    if (user.isNotEmpty && _userController.text.isEmpty) {
       _userController.text = user;
       setState(() {});
     }
@@ -86,7 +88,7 @@ class _EldenVpnLoginDialogState extends State<EldenVpnLoginDialog> {
     );
     if (!mounted) return;
     setState(() {
-      _message = 'Profile URL copied. Add it in Profiles -> Add profile from URL.';
+      _message = 'Profile URL copied. Add it in Profiles -> add from URL.';
       _isError = false;
     });
   }
@@ -95,85 +97,95 @@ class _EldenVpnLoginDialogState extends State<EldenVpnLoginDialog> {
   Widget build(BuildContext context) {
     final profileUrl = EldenVpnServer.instance.profileUrl;
     return AlertDialog(
-      title: const Text('EldenVPN Login'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Sign in with your EldenVPN account. The app fetches the current UUID automatically and keeps your profile updated.',
+      title: 'EldenVPN Login',
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+        TextButton(
+          onPressed: _busy ? null : _login,
+          child: Text(_busy ? 'Signing in...' : 'Login & Save'),
+        ),
+      ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Sign in with your EldenVPN account. The app fetches the current UUID and handles connect, heartbeat and disconnect API calls automatically.',
+            ),
+            const SizedBox(height: 12),
+            const Text('Username'),
+            const SizedBox(height: 4),
+            FilledInputTheme(
+              borderRadius: AppRadius.lg,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
               ),
-              const SizedBox(height: 12),
-              TextField(
+              child: TextField(
                 controller: _userController,
                 enabled: !_busy,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'Username',
-                  border: OutlineInputBorder(),
-                ),
+                decoration: const InputDecoration(hintText: 'Username'),
               ),
-              const SizedBox(height: 10),
-              TextField(
+            ),
+            const SizedBox(height: 10),
+            const Text('Password'),
+            const SizedBox(height: 4),
+            FilledInputTheme(
+              borderRadius: AppRadius.lg,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              child: TextField(
                 controller: _passController,
                 enabled: !_busy,
                 obscureText: _obscure,
                 onSubmitted: (_) {
                   if (!_busy) _login();
                 },
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  border: const OutlineInputBorder(),
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
-                    onPressed: () => setState(() => _obscure = !_obscure),
-                  ),
+                decoration: const InputDecoration(hintText: 'Password'),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() => _obscure = !_obscure),
+                child: Text(_obscure ? 'Show password' : 'Hide password'),
+              ),
+            ),
+            const Divider(),
+            const SizedBox(height: 4),
+            const Text('Local profile URL (add in Profiles -> Add profile from URL):'),
+            const SizedBox(height: 4),
+            Text(profileUrl),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _copyUrl,
+                child: const Text('Copy profile URL'),
+              ),
+            ),
+            if (_message != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _message!,
+                style: TextStyle(
+                  color: _isError
+                      ? context.colorScheme.error
+                      : context.colorScheme.primary,
                 ),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      profileUrl,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Copy profile URL',
-                    onPressed: _copyUrl,
-                    icon: const Icon(Icons.copy, size: 18),
-                  ),
-                ],
-              ),
-              if (_message != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _message!,
-                  style: TextStyle(
-                    color: _isError
-                        ? Theme.of(context).colorScheme.error
-                        : Theme.of(context).colorScheme.primary,
-                  ),
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-        FilledButton(
-          onPressed: _busy ? null : _login,
-          child: Text(_busy ? 'Signing in...' : 'Login & Save'),
-        ),
-      ],
     );
   }
 }

@@ -16,6 +16,7 @@ import 'bootstrap.dart';
 import 'plugins/app.dart';
 import 'providers/app_data.dart';
 import 'common/common.dart';
+import 'common/eldenvpn_server.dart';
 import 'common/preferences_store.dart';
 import 'common/window.dart';
 import 'manager/held_escape_guard.dart';
@@ -44,6 +45,8 @@ void main() {
         final version = await system.init(() => app!.getDeviceInfo());
         final container = await bootstrap.init(version);
         await FlClashHttpOverrides.trustCoreRoots();
+        await eldenVpnServer.instance.init();
+        await eldenVpnServer.instance.start();
         HttpOverrides.global = FlClashHttpOverrides(container);
         request.attach(
           proxyFor: (uri) => FlClashHttpOverrides.findProxyFor(container, uri),

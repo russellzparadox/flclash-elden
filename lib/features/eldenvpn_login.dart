@@ -392,11 +392,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
               ),
             ),
             if (_accountLoading)
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
+              const GlyphIcon(AppGlyphs.refresh, size: 16)
             else
               GestureDetector(
                 onTap: _refreshAccount,
@@ -463,11 +459,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
               GestureDetector(
                 onTap: _refreshAccount,
                 child: _accountLoading
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const GlyphIcon(AppGlyphs.refresh, size: 16)
                     : const GlyphIcon(AppGlyphs.refresh, size: 18),
               ),
             ],
@@ -814,11 +806,7 @@ class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
             GestureDetector(
               onTap: _refresh,
               child: _loading
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
+                  ? const GlyphIcon(AppGlyphs.refresh, size: 16)
                   : const GlyphIcon(AppGlyphs.refresh, size: 18),
             ),
           ],

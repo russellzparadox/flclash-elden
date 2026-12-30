@@ -95,6 +95,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
   bool _isError = false;
   Map<String, dynamic>? _account;
   bool _accountLoading = false;
+  bool _hasSavedCreds = false;
 
   @override
   void initState() {
@@ -107,13 +108,16 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
     final user = await EldenVpnServer.instance.savedUsername();
     if (!mounted) return;
     if (user.isEmpty) {
-      setState(() => _showLoginForm = true);
+      setState(() {
+        _hasSavedCreds = false;
+        _showLoginForm = true;
+      });
       return;
     }
     if (_userController.text.isEmpty) {
       _userController.text = user;
-      setState(() {});
     }
+    setState(() => _hasSavedCreds = true);
   }
 
   Future<void> _refreshAccount() async {
@@ -123,13 +127,17 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
       if (mounted) {
         setState(() {
           _account = null;
+          _hasSavedCreds = false;
           _showLoginForm = true;
         });
       }
       return;
     }
     if (mounted) {
-      setState(() => _accountLoading = true);
+      setState(() {
+        _hasSavedCreds = true;
+        _accountLoading = true;
+      });
     } else {
       _accountLoading = true;
     }
@@ -557,7 +565,7 @@ class _EldenVpnLoginDialogState extends ConsumerState<EldenVpnLoginDialog> {
   @override
   Widget build(BuildContext context) {
     final profileUrl = EldenVpnServer.instance.profileUrl;
-    final loggedIn = _account != null;
+    final loggedIn = _hasSavedCreds || _account != null;
     return AlertDialog(
       title: 'EldenVPN Account',
       actions: [
@@ -648,6 +656,7 @@ class EldenVpnDeviceSummary extends ConsumerStatefulWidget {
 class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
   Map<String, dynamic>? _account;
   bool _loading = false;
+  bool _hasSavedCreds = false;
   Timer? _timer;
 
   @override
@@ -678,10 +687,14 @@ class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
     final server = EldenVpnServer.instance;
     if (!await server.hasCredentials()) {
       if (mounted) {
-        setState(() => _account = null);
+        setState(() {
+          _account = null;
+          _hasSavedCreds = false;
+        });
       }
       return;
     }
+    _hasSavedCreds = true;
     _loading = true;
     final account = await server.fetchAccount(
       proxyPort: _mixedPort(ref),
@@ -689,13 +702,19 @@ class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
     );
     _loading = false;
     if (!mounted) return;
-    setState(() => _account = account);
+    setState(() {
+      _account = account;
+      _hasSavedCreds = true;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final account = _account;
     if (account == null) {
+      final text = _hasSavedCreds
+          ? 'EldenVPN account: connected devices — (tap to open account)'
+          : 'EldenVPN account: not signed in — tap to sign in';
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => showEldenVpnLoginDialog(context),
@@ -713,7 +732,7 @@ class _EldenVpnDeviceSummaryState extends ConsumerState<EldenVpnDeviceSummary> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'EldenVPN account: not signed in — tap to sign in',
+                  text,
                   style: AppTextStyle.subheadline.of(context),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

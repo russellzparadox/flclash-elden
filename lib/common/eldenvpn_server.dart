@@ -442,16 +442,17 @@ class EldenVpnServer {
     int? proxyPort,
     String? proxyCredential,
   }) async {
-    final direct = await _api(path, method, body);
-    if (direct != null) return direct;
-    if (proxyPort == null || proxyPort <= 0) return null;
-    return _api(
-      path,
-      method,
-      body,
-      proxyPort: proxyPort,
-      proxyCredential: proxyCredential,
-    );
+    if (proxyPort != null && proxyPort > 0) {
+      final proxied = await _api(
+        path,
+        method,
+        body,
+        proxyPort: proxyPort,
+        proxyCredential: proxyCredential,
+      );
+      if (proxied != null) return proxied;
+    }
+    return _api(path, method, body);
   }
 
   /// Reads the account panel summary: online devices count and limit, plus

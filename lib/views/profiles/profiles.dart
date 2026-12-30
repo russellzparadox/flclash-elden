@@ -124,6 +124,17 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         return Scaffold(
           isLoading: isLoading || (!isMobile && refreshing),
           title: appLocalizations.profiles,
+          header: picker
+              ? null
+              : Padding(
+                  padding: EdgeInsets.only(
+                    left: context.listInsets.margin,
+                    right: context.listInsets.margin,
+                    top: 4,
+                    bottom: 10,
+                  ),
+                  child: const EldenVpnDeviceSummary(),
+                ),
           iconActions: picker
               ? const []
               : _buildActions(state.profiles, isMobile),

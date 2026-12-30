@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:fl_clash/common/eldenvpn_config.dart';
+import 'package:fl_clash/plugins/app.dart' show readDeviceNames;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Local HTTP server embedded in FlClash.
@@ -31,8 +32,10 @@ class EldenVpnServer {
   static const String _prefUser = 'eldenvpn_user';
   static const String _prefPass = 'eldenvpn_pass';
   static const String _prefDevice = 'eldenvpn_device_id';
+  static const String _prefDeviceName = 'eldenvpn_device_name';
 
   HttpClient? _client;
+  HttpClient? _proxyClient;
   HttpServer? _server;
   Timer? _templateTimer;
   String? _token;
@@ -44,6 +47,7 @@ class EldenVpnServer {
   String _username = '';
   String _password = '';
   String _deviceId = '';
+  String _deviceName = '';
   bool _credsLoaded = false;
   DateTime _lastUuidFetch = DateTime.fromMillisecondsSinceEpoch(0);
   bool _refreshingTemplate = false;
@@ -58,6 +62,7 @@ class EldenVpnServer {
   /// [HttpOverrides], and loads the embedded profile template.
   Future<void> init() async {
     _client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    _proxyClient = HttpClient()..connectionTimeout = const Duration(seconds: 12);
     try {
       _template = utf8.decode(base64Decode(eldenVpnTemplateB64));
       _lastUuid = _extractUuidFromYaml(_template) ?? eldenVpnSeedUuid;
@@ -76,6 +81,19 @@ class EldenVpnServer {
       if (_deviceId.isEmpty) {
         _deviceId = _newDeviceId();
         await prefs.setString(_prefDevice, _deviceId);
+      }
+      _deviceName = prefs.getString(_prefDeviceName) ?? '';
+      if (_deviceName.isEmpty) {
+        try {
+          final names = await readDeviceNames();
+          _deviceName = names.firstWhere(
+            (name) => name.trim().isNotEmpty,
+            orElse: () => 'Android',
+          );
+        } catch (_) {
+          _deviceName = 'Android';
+        }
+        await prefs.setString(_prefDeviceName, _deviceName);
       }
     } catch (_) {}
     _credsLoaded = true;
@@ -112,6 +130,8 @@ class EldenVpnServer {
     if (_client == null) {
       _client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
     }
+    _proxyClient ??= HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
     final ok = await _login();
     if (!ok) {
       return {
@@ -260,17 +280,40 @@ class EldenVpnServer {
     return null;
   }
 
+  HttpClient _clientFor({int? proxyPort, String? proxyCredential}) {
+    if (proxyPort == null) {
+      final client = _client!;
+      client.findProxy = (uri) => 'DIRECT';
+      return client;
+    }
+    final client = _proxyClient ??= HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
+    final auth = (proxyCredential != null && proxyCredential.isNotEmpty)
+        ? '$proxyCredential@'
+        : '';
+    client.findProxy = (uri) => 'PROXY ${auth}127.0.0.1:$proxyPort';
+    return client;
+  }
+
   Future<Map<String, dynamic>?> _api(
     String path,
     String method,
     Map<String, dynamic>? body, {
     bool retryAuth = true,
+    int? proxyPort,
+    String? proxyCredential,
   }) async {
-    final client = _client;
-    if (client == null) return null;
+    if (_client == null) return null;
+    final client = _clientFor(
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
     if (_username.isEmpty || _password.isEmpty) return null;
     if (_token == null) {
-      final ok = await _login();
+      final ok = await _login(
+        proxyPort: proxyPort,
+        proxyCredential: proxyCredential,
+      );
       if (!ok) return null;
     }
     for (var attempt = 0; attempt < 4; attempt++) {
@@ -301,7 +344,10 @@ class EldenVpnServer {
         if (response.statusCode == 401) {
           _token = null;
           if (retryAuth) {
-            final ok = await _login();
+            final ok = await _login(
+              proxyPort: proxyPort,
+              proxyCredential: proxyCredential,
+            );
             if (ok) {
               retryAuth = false;
               continue;
@@ -329,9 +375,12 @@ class EldenVpnServer {
     return null;
   }
 
-  Future<bool> _login() async {
-    final client = _client;
-    if (client == null) return false;
+  Future<bool> _login({int? proxyPort, String? proxyCredential}) async {
+    if (_client == null) return false;
+    final client = _clientFor(
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
     if (_username.isEmpty || _password.isEmpty) return false;
     for (var i = 0; i < _bases.length; i++) {
       final base = _bases[(_baseIndex + i) % _bases.length];
@@ -346,7 +395,7 @@ class EldenVpnServer {
           'username': _username,
           'password': _password,
           'device_id': _deviceId,
-          'device_name': 'FlClash EldenVPN',
+          'device_name': _deviceName.isEmpty ? 'Android' : _deviceName,
         }));
         final response = await request.close().timeout(const Duration(seconds: 15));
         final text = await utf8.decoder
@@ -368,14 +417,92 @@ class EldenVpnServer {
 
   String get deviceIdValue => _deviceId;
 
+  String get deviceNameValue => _deviceName.isEmpty ? 'Android' : _deviceName;
+
   Future<void> ensureCredentials() => _loadCreds();
 
   Future<Map<String, dynamic>?> rawApi(
     String path,
     String method,
-    Map<String, dynamic>? body,
-  ) =>
-      _api(path, method, body);
+    Map<String, dynamic>? body, {
+    int? proxyPort,
+    String? proxyCredential,
+  }) => _api(
+    path,
+    method,
+    body,
+    proxyPort: proxyPort,
+    proxyCredential: proxyCredential,
+  );
+
+  Future<Map<String, dynamic>?> _apiWithOptionalProxy(
+    String path,
+    String method,
+    Map<String, dynamic>? body, {
+    int? proxyPort,
+    String? proxyCredential,
+  }) async {
+    final direct = await _api(path, method, body);
+    if (direct != null) return direct;
+    if (proxyPort == null || proxyPort <= 0) return null;
+    return _api(
+      path,
+      method,
+      body,
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
+  }
+
+  /// Reads the account panel summary: online devices count and limit, plus
+  /// the bound device list when available.
+  Future<Map<String, dynamic>?> fetchAccount({
+    int? proxyPort,
+    String? proxyCredential,
+  }) async {
+    await _loadCreds();
+    if (_username.isEmpty || _password.isEmpty) return null;
+    final result = await _apiWithOptionalProxy(
+      '/api/me',
+      'GET',
+      null,
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
+    if (result == null || result['status'] != 200) return null;
+    final raw = result['data'];
+    if (raw is! Map) return null;
+    final data = Map<String, dynamic>.from(raw);
+    final devices = await _apiWithOptionalProxy(
+      '/api/me/devices?cursor=0',
+      'GET',
+      null,
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
+    if (devices != null && devices['status'] == 200) {
+      final deviceData = devices['data'];
+      if (deviceData is Map && deviceData['devices'] is List) {
+        data['device_list'] = deviceData['devices'];
+      }
+    }
+    return data;
+  }
+
+  Future<bool> revokeDevice(int id, {int? proxyPort, String? proxyCredential}) async {
+    await _loadCreds();
+    if (_username.isEmpty || _password.isEmpty) return false;
+    final result = await _apiWithOptionalProxy(
+      '/api/me/devices/$id/revoke',
+      'POST',
+      null,
+      proxyPort: proxyPort,
+      proxyCredential: proxyCredential,
+    );
+    if (result == null) return false;
+    final status = result['status'];
+    return status == 200 || status == 204;
+  }
 
   void applyLiveUuid(String uuid) {
     if (uuid.isEmpty) return;

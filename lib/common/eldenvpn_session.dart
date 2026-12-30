@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:fl_clash/common/compute.dart';
 import 'package:fl_clash/common/eldenvpn_server.dart';
+import 'package:fl_clash/common/print.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,6 +22,8 @@ class EldenVpnSession {
   num _lastDown = 0;
   bool _starting = false;
   String? _connectedProxy;
+  int? _mixedPort;
+  String? _proxyCredential;
 
   int? get sessionId => _sessionId;
 
@@ -34,7 +36,9 @@ class EldenVpnSession {
             final vnext = outbound['settings']?['vnext'];
             if (vnext is List && vnext.isNotEmpty) {
               final users = vnext.first['users'];
-              if (users is List && users.isNotEmpty && users.first['id'] is String) {
+              if (users is List &&
+                  users.isNotEmpty &&
+                  users.first['id'] is String) {
                 return users.first['id'] as String;
               }
             }
@@ -60,6 +64,38 @@ class EldenVpnSession {
     }
   }
 
+  void _captureProxySettings(WidgetRef ref) {
+    try {
+      _mixedPort = ref.read(
+        patchClashConfigProvider.select((state) => state.mixedPort),
+      );
+      _proxyCredential = ref.read(hostCredentialProvider);
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> _apiWithFallback(
+    String path,
+    String method,
+    Map<String, dynamic>? body,
+  ) async {
+    final server = EldenVpnServer.instance;
+    final direct = await server.rawApi(path, method, body);
+    if (direct != null) return direct;
+    final port = _mixedPort;
+    if (port == null || port <= 0) return null;
+    try {
+      return await server.rawApi(
+        path,
+        method,
+        body,
+        proxyPort: port,
+        proxyCredential: _proxyCredential,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> onConnect(WidgetRef ref) async {
     if (_starting) return;
     _starting = true;
@@ -80,6 +116,7 @@ class EldenVpnSession {
       final matches = RegExp(r'\((\d+)\)').allMatches(selected);
       if (matches.isEmpty) return;
       final serverId = int.parse(matches.last.group(1)!);
+      _captureProxySettings(ref);
 
       // Close any previous panel session first.
       final oldSession = _sessionId;
@@ -87,20 +124,29 @@ class EldenVpnSession {
         _timer?.cancel();
         _timer = null;
         _sessionId = null;
-        await server.rawApi('/api/disconnect', 'POST', {
+        await _apiWithFallback('/api/disconnect', 'POST', {
           'device_id': server.deviceIdValue,
           'session_id': oldSession,
         });
       }
 
-      final result = await server.rawApi('/api/connect', 'POST', {
+      final result = await _apiWithFallback('/api/connect', 'POST', {
         'server_id': serverId,
         'device_id': server.deviceIdValue,
         'platform': 'android',
-        'device_name': Platform.localHostname,
+        'device_name': server.deviceNameValue,
         'app_version': '4.0.1',
       });
-      if (result == null || result['status'] != 200) return;
+      if (result == null) {
+        commonPrint.log('EldenVPN connect failed: network error');
+        return;
+      }
+      if (result['status'] != 200) {
+        commonPrint.log(
+          'EldenVPN connect failed: status=${result['status']} data=${result['data']}',
+        );
+        return;
+      }
       final data = result['data'];
       if (data is! Map) return;
       final sessionId = data['session_id'];
@@ -117,15 +163,24 @@ class EldenVpnSession {
       _connectedProxy = selected;
       _lastUp = 0;
       _lastDown = 0;
-      _timer?.cancel();
-      _timer = Timer.periodic(
-        Duration(seconds: _heartbeatSeconds),
-        (_) => unawaited(_sendHeartbeat(ref)),
+      commonPrint.log(
+        'EldenVPN connected: server=$serverId session=$_sessionId heartbeat=${_heartbeatSeconds}s',
       );
+      _startTimer(ref);
+      // Mark this device online right away instead of waiting a full interval.
+      unawaited(_sendHeartbeat(ref));
     } catch (_) {
     } finally {
       _starting = false;
     }
+  }
+
+  void _startTimer(WidgetRef ref) {
+    _timer?.cancel();
+    _timer = Timer.periodic(
+      Duration(seconds: _heartbeatSeconds),
+      (_) => unawaited(_sendHeartbeat(ref)),
+    );
   }
 
   Future<void> onDisconnect(WidgetRef ref) async {
@@ -139,10 +194,11 @@ class EldenVpnSession {
       final server = EldenVpnServer.instance;
       await server.ensureCredentials();
       await _sendHeartbeatFor(ref, sessionId, finalBeat: true);
-      await server.rawApi('/api/disconnect', 'POST', {
+      await _apiWithFallback('/api/disconnect', 'POST', {
         'device_id': server.deviceIdValue,
         'session_id': sessionId,
       });
+      commonPrint.log('EldenVPN disconnected: session=$sessionId');
     } catch (_) {}
   }
 
@@ -172,7 +228,7 @@ class EldenVpnSession {
     final dDown = (down - _lastDown).clamp(0, 1 << 60);
     _lastUp = up;
     _lastDown = down;
-    final result = await server.rawApi('/api/heartbeat', 'POST', {
+    final result = await _apiWithFallback('/api/heartbeat', 'POST', {
       'device_id': server.deviceIdValue,
       'bytes_up': dUp,
       'bytes_down': dDown,
@@ -180,12 +236,44 @@ class EldenVpnSession {
       'total_up': up,
       'total_down': down,
     });
-    if (!finalBeat && result != null && result['status'] == 200) {
-      final data = result['data'];
-      if (data is Map && data['valid'] == false) {
+    if (result == null) {
+      if (!finalBeat) {
+        commonPrint.log('EldenVPN heartbeat failed: network error');
+      }
+      return;
+    }
+    if (result['status'] != 200) {
+      if (result['status'] == 401) {
         _sessionId = null;
         _timer?.cancel();
         _timer = null;
+      }
+      if (!finalBeat) {
+        commonPrint.log(
+          'EldenVPN heartbeat failed: status=${result['status']}',
+        );
+      }
+      return;
+    }
+    final data = result['data'];
+    if (data is! Map) return;
+    if (!finalBeat && data['valid'] == false) {
+      commonPrint.log('EldenVPN session invalid: ${data['reason']}');
+      _sessionId = null;
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    final nextSession = data['session_id'];
+    if (nextSession is int && nextSession > 0) {
+      _sessionId = nextSession;
+    }
+    final nextHb = data['heartbeat_seconds'];
+    if (!finalBeat && nextHb is num) {
+      final seconds = nextHb.toInt().clamp(20, 180);
+      if (seconds != _heartbeatSeconds) {
+        _heartbeatSeconds = seconds;
+        _startTimer(ref);
       }
     }
   }

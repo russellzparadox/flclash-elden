@@ -179,23 +179,10 @@ class EldenVpnServer {
       await prefs.setString(_prefDevice, _deviceId);
     } catch (_) {}
     _credsLoaded = true;
-    String? uuid;
-    try {
-      uuid = await _fetchLiveUuid();
-    } catch (_) {}
-    if (uuid != null && uuid.isNotEmpty) {
-      _liveUuidKnown = true;
-      _lastUuid = uuid;
-      _lastUuidFetch = DateTime.now();
-      _lastYaml = _applyUuid(_template, uuid);
-      unawaited(_saveLiveUuid(uuid));
-      return {'ok': true, 'uuid': uuid};
-    }
     return {
       'ok': true,
       'uuid': _lastUuid,
-      'warning': 'Logged in, but the server config endpoint did not return a config yet. '
-          'The app will retry automatically when FlClash updates the profile.',
+      'warning': 'Logged in. The current connection config is fetched when you connect.',
     };
   }
 
@@ -246,7 +233,7 @@ class EldenVpnServer {
           'ok': _template.isNotEmpty,
           'port': _port,
           'hasTemplate': _template.isNotEmpty,
-          'hasLiveUuid': _liveUuidKnown,
+          'hasLiveUuid': _lastUuid != null,
           'hasToken': _token != null,
           'hasCredentials': _username.isNotEmpty && _password.isNotEmpty,
         }));
@@ -265,25 +252,8 @@ class EldenVpnServer {
 
   Future<String?> _getYaml() async {
     await _loadCreds();
-    var uuid = _lastUuid;
-    final now = DateTime.now();
-    if (_username.isNotEmpty &&
-        _password.isNotEmpty &&
-        now.difference(_lastLiveAttempt).inMilliseconds >= 2000) {
-      _lastLiveAttempt = now;
-      try {
-        final live = await _fetchLiveUuidShared();
-        if (live != null && live.isNotEmpty) {
-          uuid = live;
-          _liveUuidKnown = true;
-          _lastUuid = live;
-          _lastUuidFetch = DateTime.now();
-          unawaited(_saveLiveUuid(live));
-        }
-      } catch (_) {}
-    }
-    if (!_liveUuidKnown) return null;
     if (_template.isEmpty) return _lastYaml;
+    final uuid = _lastUuid;
     if (uuid != null && uuid.isNotEmpty) {
       final yaml = _applyUuid(_template, uuid);
       _lastYaml = yaml;
@@ -292,27 +262,13 @@ class EldenVpnServer {
     return _lastYaml;
   }
 
-  /// Forces a fresh /api/server-config lookup and injects the live UUID into
-  /// the cached profile template. Returns the live UUID, or the cached one if
-  /// the panel could not be reached.
+  /// The profile UUID comes from the last successful /api/connect config,
+  /// matching the official app which only fetches connection config on
+  /// connect/reconnect (not via /api/server-config measurement calls).
   Future<String?> refreshLiveUuid() async {
     await _loadCreds();
     if (_username.isEmpty || _password.isEmpty) return null;
-    _lastLiveAttempt = DateTime.now();
-    try {
-      final live = await _fetchLiveUuidShared();
-      if (live != null && live.isNotEmpty) {
-        _liveUuidKnown = true;
-        _lastUuid = live;
-        _lastUuidFetch = DateTime.now();
-        if (_template.isNotEmpty) {
-          _lastYaml = _applyUuid(_template, live);
-        }
-        unawaited(_saveLiveUuid(live));
-        return live;
-      }
-    } catch (_) {}
-    return _liveUuidKnown ? _lastUuid : null;
+    return _lastUuid;
   }
 
   Future<String?> _fetchLiveUuidShared() {

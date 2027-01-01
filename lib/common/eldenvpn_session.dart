@@ -157,11 +157,9 @@ class EldenVpnSession {
     if (_handlingTunnelDown) return;
     _handlingTunnelDown = true;
     try {
-      commonPrint.log('EldenVPN tunnel down, refreshing UUID/profile');
-      await EldenVpnSync.instance.ensureFreshProfile(
-        forceApply: true,
-        queue: true,
-      );
+      commonPrint.log('EldenVPN tunnel down, reconnecting panel session');
+      _healthFailures = 0;
+      await onConnect(ref);
     } finally {
       _handlingTunnelDown = false;
     }
@@ -180,13 +178,12 @@ class EldenVpnSession {
     if (_recovering) return;
     _recovering = true;
     try {
-      await EldenVpnSync.instance.ensureFreshProfile();
+      if (!ref.read(isStartProvider)) return;
+      _retrySeconds = 5;
+      _scheduleRetry(ref);
     } finally {
       _recovering = false;
     }
-    if (!ref.read(isStartProvider)) return;
-    _retrySeconds = 5;
-    _scheduleRetry(ref);
   }
 
   Future<void> onConnect(WidgetRef ref) async {

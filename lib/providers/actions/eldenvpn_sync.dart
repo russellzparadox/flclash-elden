@@ -50,7 +50,6 @@ class EldenVpnSync {
       if (refreshUuid) {
         await server.refreshLiveUuid();
       }
-      if (!server.liveUuidKnown) return;
       final profile = container
           .read(profilesProvider)
           .getProfile(container.read(currentProfileIdProvider));

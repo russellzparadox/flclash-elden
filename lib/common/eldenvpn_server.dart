@@ -37,6 +37,7 @@ class EldenVpnServer {
 
   HttpClient? _client;
   HttpClient? _proxyClient;
+  HttpClient? _healthClient;
   HttpServer? _server;
   Timer? _templateTimer;
   String? _token;
@@ -76,6 +77,7 @@ class EldenVpnServer {
   Future<void> init() async {
     _client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     _proxyClient = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    _healthClient = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     try {
       _template = utf8.decode(base64Decode(eldenVpnTemplateB64));
       _lastUuid = _extractUuidFromYaml(_template) ?? eldenVpnSeedUuid;
@@ -532,6 +534,34 @@ class EldenVpnServer {
     proxyPort: proxyPort,
     proxyCredential: proxyCredential,
   );
+
+  /// Mirrors the official app's tunnelAlive probe: an HTTP request through
+  /// the core mixed port to a 204 endpoint, with an HTTPS fallback.
+  Future<bool> tunnelAlive() async {
+    final port = _proxyPort;
+    final client = _healthClient;
+    if (port == null || port <= 0 || client == null) return false;
+    final auth = _proxyCredential.isNotEmpty ? '$_proxyCredential@' : '';
+    client.findProxy = (uri) => 'PROXY ${auth}127.0.0.1:$port';
+    Future<bool> probe(String url) async {
+      try {
+        final request = await client
+            .getUrl(Uri.parse(url))
+            .timeout(const Duration(seconds: 5));
+        request.headers.set('Connection', 'close');
+        final response = await request.close().timeout(
+          const Duration(seconds: 5),
+        );
+        await response.drain<void>();
+        return response.statusCode == 204 || response.statusCode == 200;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (await probe('http://www.gstatic.com/generate_204')) return true;
+    return probe('https://cp.cloudflare.com/generate_204');
+  }
 
   Future<Map<String, dynamic>?> _apiWithOptionalProxy(
     String path,

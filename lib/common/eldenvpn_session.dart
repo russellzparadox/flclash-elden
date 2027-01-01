@@ -23,7 +23,10 @@ class EldenVpnSession {
   bool _starting = false;
   bool _recovering = false;
   Timer? _retryTimer;
-  Timer? _uuidTimer;
+  Timer? _healthTimer;
+  bool _probing = false;
+  int _healthFailures = 0;
+  bool _handlingTunnelDown = false;
   int _retrySeconds = 10;
   String? _connectedProxy;
   int? _mixedPort;
@@ -109,9 +112,9 @@ class EldenVpnSession {
     _retryTimer = null;
   }
 
-  void _cancelUuidTimer() {
-    _uuidTimer?.cancel();
-    _uuidTimer = null;
+  void _cancelHealthTimer() {
+    _healthTimer?.cancel();
+    _healthTimer = null;
   }
 
   void _scheduleRetry(WidgetRef ref) {
@@ -125,18 +128,49 @@ class EldenVpnSession {
     });
   }
 
-  void _startUuidTimer(WidgetRef ref) {
-    _cancelUuidTimer();
-    _uuidTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (!ref.read(isStartProvider)) return;
-      await EldenVpnSync.instance.ensureFreshProfile();
+  void _startHealthTimer(WidgetRef ref) {
+    _cancelHealthTimer();
+    _healthFailures = 0;
+    _healthTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
+      if (_probing || !ref.read(isStartProvider)) return;
+      _probing = true;
+      try {
+        final alive = await EldenVpnServer.instance.tunnelAlive();
+        if (!ref.read(isStartProvider)) return;
+        if (alive) {
+          _healthFailures = 0;
+          return;
+        }
+        _healthFailures++;
+        commonPrint.log('EldenVPN tunnel probe failed #$_healthFailures');
+        if (_healthFailures >= 2) {
+          _healthFailures = 0;
+          unawaited(_recoverTunnel(ref));
+        }
+      } finally {
+        _probing = false;
+      }
     });
+  }
+
+  Future<void> _recoverTunnel(WidgetRef ref) async {
+    if (_handlingTunnelDown) return;
+    _handlingTunnelDown = true;
+    try {
+      commonPrint.log('EldenVPN tunnel down, refreshing UUID/profile');
+      await EldenVpnSync.instance.ensureFreshProfile(
+        forceApply: true,
+        queue: true,
+      );
+    } finally {
+      _handlingTunnelDown = false;
+    }
   }
 
   void _handleSessionLost(WidgetRef ref) {
     _timer?.cancel();
     _timer = null;
-    _cancelUuidTimer();
+    _cancelHealthTimer();
     _sessionId = null;
     if (!ref.read(isStartProvider)) return;
     unawaited(_recoverSession(ref));
@@ -249,7 +283,7 @@ class EldenVpnSession {
         'EldenVPN connected: server=$serverId session=$_sessionId heartbeat=${_heartbeatSeconds}s',
       );
       _startTimer(ref);
-      _startUuidTimer(ref);
+      _startHealthTimer(ref);
       // Mark this device online right away instead of waiting a full interval.
       unawaited(_sendHeartbeat(ref));
     } catch (_) {
@@ -270,7 +304,7 @@ class EldenVpnSession {
     _timer?.cancel();
     _timer = null;
     _cancelRetry();
-    _cancelUuidTimer();
+    _cancelHealthTimer();
     _retrySeconds = 10;
     _connectedProxy = null;
     final sessionId = _sessionId;

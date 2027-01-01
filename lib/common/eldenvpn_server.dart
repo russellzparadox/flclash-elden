@@ -21,8 +21,8 @@ class EldenVpnServer {
   static final EldenVpnServer instance = EldenVpnServer._();
 
   static const List<String> _bases = [
-    'https://app.eldenvpn.net',
     'https://app2.skytunnel.ir',
+    'https://app.eldenvpn.net',
     'https://app3.eldenvpn.xyz',
   ];
 
@@ -605,9 +605,11 @@ class EldenVpnServer {
 
   void applyLiveUuid(String uuid) {
     if (uuid.isEmpty) return;
+    final now = DateTime.now();
     _liveUuidKnown = true;
     _lastUuid = uuid;
-    _lastUuidFetch = DateTime.now();
+    _lastUuidFetch = now;
+    _lastLiveAttempt = now;
     if (_template.isNotEmpty) {
       _lastYaml = _applyUuid(_template, uuid);
     }

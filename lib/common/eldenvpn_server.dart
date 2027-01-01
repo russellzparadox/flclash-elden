@@ -56,6 +56,7 @@ class EldenVpnServer {
   String _proxyCredential = '';
   Future<String?>? _liveUuidInFlight;
   DateTime _lastLiveAttempt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _liveUuidKnown = false;
 
   int? get port => _port;
   String get profileUrl => 'http://127.0.0.1:${_port ?? 18080}/flclash.yaml';
@@ -68,6 +69,7 @@ class EldenVpnServer {
   String get statusUrl => 'http://127.0.0.1:${_port ?? 18080}/health';
   bool get hasToken => _token != null;
   String? get lastUuid => _lastUuid;
+  bool get liveUuidKnown => _liveUuidKnown;
 
   /// Creates the direct [HttpClient] before FlClash installs its core proxy
   /// [HttpOverrides], and loads the embedded profile template.
@@ -94,10 +96,13 @@ class EldenVpnServer {
         await prefs.setString(_prefDevice, _deviceId);
       }
       final cachedUuid = prefs.getString(_prefLiveUuid) ?? '';
-      if (cachedUuid.isNotEmpty && cachedUuid != _lastUuid) {
-        _lastUuid = cachedUuid;
-        if (_template.isNotEmpty) {
-          _lastYaml = _applyUuid(_template, cachedUuid);
+      if (cachedUuid.isNotEmpty) {
+        _liveUuidKnown = true;
+        if (cachedUuid != _lastUuid) {
+          _lastUuid = cachedUuid;
+          if (_template.isNotEmpty) {
+            _lastYaml = _applyUuid(_template, cachedUuid);
+          }
         }
       }
       _deviceName = prefs.getString(_prefDeviceName) ?? '';
@@ -177,6 +182,7 @@ class EldenVpnServer {
       uuid = await _fetchLiveUuid();
     } catch (_) {}
     if (uuid != null && uuid.isNotEmpty) {
+      _liveUuidKnown = true;
       _lastUuid = uuid;
       _lastUuidFetch = DateTime.now();
       _lastYaml = _applyUuid(_template, uuid);
@@ -238,7 +244,7 @@ class EldenVpnServer {
           'ok': _template.isNotEmpty,
           'port': _port,
           'hasTemplate': _template.isNotEmpty,
-          'hasLiveUuid': _lastUuid != null,
+          'hasLiveUuid': _liveUuidKnown,
           'hasToken': _token != null,
           'hasCredentials': _username.isNotEmpty && _password.isNotEmpty,
         }));
@@ -267,12 +273,14 @@ class EldenVpnServer {
         final live = await _fetchLiveUuidShared();
         if (live != null && live.isNotEmpty) {
           uuid = live;
+          _liveUuidKnown = true;
           _lastUuid = live;
           _lastUuidFetch = DateTime.now();
           unawaited(_saveLiveUuid(live));
         }
       } catch (_) {}
     }
+    if (!_liveUuidKnown) return null;
     if (_template.isEmpty) return _lastYaml;
     if (uuid != null && uuid.isNotEmpty) {
       final yaml = _applyUuid(_template, uuid);
@@ -287,11 +295,12 @@ class EldenVpnServer {
   /// the panel could not be reached.
   Future<String?> refreshLiveUuid() async {
     await _loadCreds();
-    if (_username.isEmpty || _password.isEmpty) return _lastUuid;
+    if (_username.isEmpty || _password.isEmpty) return null;
     _lastLiveAttempt = DateTime.now();
     try {
       final live = await _fetchLiveUuidShared();
       if (live != null && live.isNotEmpty) {
+        _liveUuidKnown = true;
         _lastUuid = live;
         _lastUuidFetch = DateTime.now();
         if (_template.isNotEmpty) {
@@ -301,7 +310,7 @@ class EldenVpnServer {
         return live;
       }
     } catch (_) {}
-    return _lastUuid;
+    return _liveUuidKnown ? _lastUuid : null;
   }
 
   Future<String?> _fetchLiveUuidShared() {
@@ -596,6 +605,7 @@ class EldenVpnServer {
 
   void applyLiveUuid(String uuid) {
     if (uuid.isEmpty) return;
+    _liveUuidKnown = true;
     _lastUuid = uuid;
     _lastUuidFetch = DateTime.now();
     if (_template.isNotEmpty) {

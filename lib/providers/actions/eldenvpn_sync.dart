@@ -14,13 +14,16 @@ class EldenVpnSync {
   Future<void> ensureFreshProfile({
     bool refreshUuid = true,
     bool forceApply = false,
+    bool queue = false,
   }) {
     final running = _inFlight;
     if (running != null) {
+      if (!queue) return running;
       return running.then(
         (_) => ensureFreshProfile(
           refreshUuid: refreshUuid,
           forceApply: forceApply,
+          queue: queue,
         ),
       );
     }

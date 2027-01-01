@@ -127,7 +127,7 @@ class EldenVpnSession {
 
   void _startUuidTimer(WidgetRef ref) {
     _cancelUuidTimer();
-    _uuidTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+    _uuidTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       if (!ref.read(isStartProvider)) return;
       await EldenVpnSync.instance.ensureFreshProfile();
     });
@@ -235,6 +235,7 @@ class EldenVpnSession {
             EldenVpnSync.instance.ensureFreshProfile(
               refreshUuid: false,
               forceApply: false,
+              queue: true,
             ),
           );
         }

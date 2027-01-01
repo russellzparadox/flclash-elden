@@ -112,6 +112,12 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
         val fd = with(builder) {
             setMtu(options.tunMtu)
             configureAccessControl(options)
+            try {
+                // Keep FlClash's own panel API traffic outside the tunnel so
+                // UUID/session recovery still works when the tunnel is stale.
+                addDisallowedApplication(packageName)
+            } catch (_: PackageManager.NameNotFoundException) {
+            }
             setSession(getString(CommonR.string.app_name))
             setBlocking(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -162,7 +168,7 @@ class VpnService : SystemVpnService(), ManagedService, RunResources {
         if (!accessControl.enable) return
         when (accessControl.mode) {
             AccessControlMode.ACCEPT_SELECTED -> {
-                (accessControl.acceptList + packageName).forEach { name ->
+                accessControl.acceptList.forEach { name ->
                     addApplication(name, ::addAllowedApplication)
                 }
             }

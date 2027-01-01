@@ -459,7 +459,7 @@ class ProxiesAction extends _$ProxiesAction {
   }) async {
     await EldenVpnSync.instance
         .ensureFreshProfile()
-        .timeout(const Duration(seconds: 6), onTimeout: () {});
+        .timeout(const Duration(seconds: 4), onTimeout: () {});
     final targets = _resolveDelayTestTargets(batches);
     if (targets.isEmpty) {
       return;

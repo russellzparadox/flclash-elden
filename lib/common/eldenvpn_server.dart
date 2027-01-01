@@ -33,6 +33,7 @@ class EldenVpnServer {
   static const String _prefPass = 'eldenvpn_pass';
   static const String _prefDevice = 'eldenvpn_device_id';
   static const String _prefDeviceName = 'eldenvpn_device_name';
+  static const String _prefLiveUuid = 'eldenvpn_live_uuid';
 
   HttpClient? _client;
   HttpClient? _proxyClient;
@@ -54,6 +55,7 @@ class EldenVpnServer {
   int? _proxyPort;
   String _proxyCredential = '';
   Future<String?>? _liveUuidInFlight;
+  DateTime _lastLiveAttempt = DateTime.fromMillisecondsSinceEpoch(0);
 
   int? get port => _port;
   String get profileUrl => 'http://127.0.0.1:${_port ?? 18080}/flclash.yaml';
@@ -70,8 +72,8 @@ class EldenVpnServer {
   /// Creates the direct [HttpClient] before FlClash installs its core proxy
   /// [HttpOverrides], and loads the embedded profile template.
   Future<void> init() async {
-    _client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
-    _proxyClient = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    _client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    _proxyClient = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     try {
       _template = utf8.decode(base64Decode(eldenVpnTemplateB64));
       _lastUuid = _extractUuidFromYaml(_template) ?? eldenVpnSeedUuid;
@@ -91,6 +93,13 @@ class EldenVpnServer {
         _deviceId = _newDeviceId();
         await prefs.setString(_prefDevice, _deviceId);
       }
+      final cachedUuid = prefs.getString(_prefLiveUuid) ?? '';
+      if (cachedUuid.isNotEmpty && cachedUuid != _lastUuid) {
+        _lastUuid = cachedUuid;
+        if (_template.isNotEmpty) {
+          _lastYaml = _applyUuid(_template, cachedUuid);
+        }
+      }
       _deviceName = prefs.getString(_prefDeviceName) ?? '';
       if (_deviceName.isEmpty) {
         try {
@@ -106,6 +115,14 @@ class EldenVpnServer {
       }
     } catch (_) {}
     _credsLoaded = true;
+  }
+
+  Future<void> _saveLiveUuid(String uuid) async {
+    if (uuid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefLiveUuid, uuid);
+    } catch (_) {}
   }
 
   String _newDeviceId() {
@@ -137,10 +154,10 @@ class EldenVpnServer {
     _baseIndex = 0;
     if (_deviceId.isEmpty) _deviceId = _newDeviceId();
     if (_client == null) {
-      _client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+      _client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     }
     _proxyClient ??= HttpClient()
-      ..connectionTimeout = const Duration(seconds: 12);
+      ..connectionTimeout = const Duration(seconds: 4);
     final ok = await _login();
     if (!ok) {
       return {
@@ -163,6 +180,7 @@ class EldenVpnServer {
       _lastUuid = uuid;
       _lastUuidFetch = DateTime.now();
       _lastYaml = _applyUuid(_template, uuid);
+      unawaited(_saveLiveUuid(uuid));
       return {'ok': true, 'uuid': uuid};
     }
     return {
@@ -243,13 +261,15 @@ class EldenVpnServer {
     final now = DateTime.now();
     if (_username.isNotEmpty &&
         _password.isNotEmpty &&
-        now.difference(_lastUuidFetch).inMilliseconds >= 1000) {
+        now.difference(_lastLiveAttempt).inMilliseconds >= 2000) {
+      _lastLiveAttempt = now;
       try {
         final live = await _fetchLiveUuidShared();
         if (live != null && live.isNotEmpty) {
           uuid = live;
           _lastUuid = live;
           _lastUuidFetch = DateTime.now();
+          unawaited(_saveLiveUuid(live));
         }
       } catch (_) {}
     }
@@ -268,6 +288,7 @@ class EldenVpnServer {
   Future<String?> refreshLiveUuid() async {
     await _loadCreds();
     if (_username.isEmpty || _password.isEmpty) return _lastUuid;
+    _lastLiveAttempt = DateTime.now();
     try {
       final live = await _fetchLiveUuidShared();
       if (live != null && live.isNotEmpty) {
@@ -276,6 +297,7 @@ class EldenVpnServer {
         if (_template.isNotEmpty) {
           _lastYaml = _applyUuid(_template, live);
         }
+        unawaited(_saveLiveUuid(live));
         return live;
       }
     } catch (_) {}
@@ -346,7 +368,7 @@ class EldenVpnServer {
       return client;
     }
     final client = _proxyClient ??= HttpClient()
-      ..connectionTimeout = const Duration(seconds: 12);
+      ..connectionTimeout = const Duration(seconds: 4);
     final auth = (proxyCredential != null && proxyCredential.isNotEmpty)
         ? '$proxyCredential@'
         : '';
@@ -380,7 +402,7 @@ class EldenVpnServer {
       try {
         final request = await client
             .openUrl(method, Uri.parse('$base$path'))
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 4));
         request.headers.set('Content-Type', 'application/json');
         request.headers.set('Accept', 'application/json');
         request.headers.set('User-Agent', 'FlClash-EldenVPN/1.0');
@@ -390,11 +412,11 @@ class EldenVpnServer {
         if (body != null) {
           request.write(jsonEncode(body));
         }
-        final response = await request.close().timeout(const Duration(seconds: 15));
+        final response = await request.close().timeout(const Duration(seconds: 6));
         final text = await utf8.decoder
             .bind(response)
             .join()
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 6));
         Map<String, dynamic>? data;
         try {
           final decoded = jsonDecode(text);
@@ -421,14 +443,22 @@ class EldenVpnServer {
         if (response.statusCode == 503 && text.contains('subscription_unavailable')) {
           return {'status': 503, 'data': data};
         }
+        if (response.statusCode == 503 && text.contains('server_busy')) {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          _baseIndex++;
+          continue;
+        }
         if (response.statusCode >= 502 && response.statusCode <= 504) {
           _baseIndex++;
           continue;
         }
         return {'status': response.statusCode, 'data': data};
-      } catch (_) {
+      } catch (error) {
+        if (proxyPort != null && error is SocketException) {
+          return null;
+        }
         _baseIndex++;
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
       }
     }
     return null;
@@ -446,7 +476,7 @@ class EldenVpnServer {
       try {
         final request = await client
             .postUrl(Uri.parse('$base/api/auth/login'))
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 4));
         request.headers.set('Content-Type', 'application/json');
         request.headers.set('Accept', 'application/json');
         request.headers.set('User-Agent', 'FlClash-EldenVPN/1.0');
@@ -456,11 +486,11 @@ class EldenVpnServer {
           'device_id': _deviceId,
           'device_name': _deviceName.isEmpty ? 'Android' : _deviceName,
         }));
-        final response = await request.close().timeout(const Duration(seconds: 15));
+        final response = await request.close().timeout(const Duration(seconds: 6));
         final text = await utf8.decoder
             .bind(response)
             .join()
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 6));
         if (response.statusCode == 200) {
           final data = jsonDecode(text);
           if (data is Map && data['access_token'] is String) {
@@ -571,6 +601,7 @@ class EldenVpnServer {
     if (_template.isNotEmpty) {
       _lastYaml = _applyUuid(_template, uuid);
     }
+    unawaited(_saveLiveUuid(uuid));
   }
 
   /// Pulls the latest generated FlClash profile from the updater gist in the

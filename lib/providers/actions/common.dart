@@ -27,7 +27,9 @@ class CommonAction extends _$CommonAction {
     _toggling = true;
     try {
       if (running) {
-        await EldenVpnSync.instance.ensureFreshProfile();
+        await EldenVpnSync.instance
+            .ensureFreshProfile()
+            .timeout(const Duration(seconds: 6), onTimeout: () {});
         if (ref.read(isStartProvider)) return;
       }
       if (!ref.read(isDeveloperBuildProvider) && _core.androidService != null) {

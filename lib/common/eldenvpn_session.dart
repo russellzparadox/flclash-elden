@@ -21,6 +21,10 @@ class EldenVpnSession {
   num _lastUp = 0;
   num _lastDown = 0;
   bool _starting = false;
+  bool _recovering = false;
+  Timer? _retryTimer;
+  Timer? _uuidTimer;
+  int _retrySeconds = 10;
   String? _connectedProxy;
   int? _mixedPort;
   String? _proxyCredential;
@@ -100,9 +104,61 @@ class EldenVpnSession {
     }
   }
 
+  void _cancelRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
+  void _cancelUuidTimer() {
+    _uuidTimer?.cancel();
+    _uuidTimer = null;
+  }
+
+  void _scheduleRetry(WidgetRef ref) {
+    if (_retryTimer?.isActive == true) return;
+    final seconds = _retrySeconds;
+    _retrySeconds = (_retrySeconds * 2).clamp(10, 60);
+    _retryTimer = Timer(Duration(seconds: seconds), () {
+      _retryTimer = null;
+      if (!ref.read(isStartProvider)) return;
+      unawaited(onConnect(ref));
+    });
+  }
+
+  void _startUuidTimer(WidgetRef ref) {
+    _cancelUuidTimer();
+    _uuidTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+      if (!ref.read(isStartProvider)) return;
+      await EldenVpnSync.instance.ensureFreshProfile();
+    });
+  }
+
+  void _handleSessionLost(WidgetRef ref) {
+    _timer?.cancel();
+    _timer = null;
+    _cancelUuidTimer();
+    _sessionId = null;
+    if (!ref.read(isStartProvider)) return;
+    unawaited(_recoverSession(ref));
+  }
+
+  Future<void> _recoverSession(WidgetRef ref) async {
+    if (_recovering) return;
+    _recovering = true;
+    try {
+      await EldenVpnSync.instance.ensureFreshProfile();
+    } finally {
+      _recovering = false;
+    }
+    if (!ref.read(isStartProvider)) return;
+    _retrySeconds = 5;
+    _scheduleRetry(ref);
+  }
+
   Future<void> onConnect(WidgetRef ref) async {
     if (_starting) return;
     _starting = true;
+    _cancelRetry();
     try {
       // Give the core a moment to publish groups/selections.
       await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -116,9 +172,15 @@ class EldenVpnSession {
         await Future<void>.delayed(const Duration(milliseconds: 400));
         selected = _resolveSelectedProxy(ref);
       }
-      if (selected == null) return;
+      if (selected == null) {
+        _scheduleRetry(ref);
+        return;
+      }
       final matches = RegExp(r'\((\d+)\)').allMatches(selected);
-      if (matches.isEmpty) return;
+      if (matches.isEmpty) {
+        _scheduleRetry(ref);
+        return;
+      }
       final serverId = int.parse(matches.last.group(1)!);
       _captureProxySettings(ref);
 
@@ -143,16 +205,21 @@ class EldenVpnSession {
       });
       if (result == null) {
         commonPrint.log('EldenVPN connect failed: network error');
+        _scheduleRetry(ref);
         return;
       }
       if (result['status'] != 200) {
         commonPrint.log(
           'EldenVPN connect failed: status=${result['status']} data=${result['data']}',
         );
+        _scheduleRetry(ref);
         return;
       }
       final data = result['data'];
-      if (data is! Map) return;
+      if (data is! Map) {
+        _scheduleRetry(ref);
+        return;
+      }
       final sessionId = data['session_id'];
       if (sessionId is int && sessionId > 0) {
         _sessionId = sessionId;
@@ -175,10 +242,13 @@ class EldenVpnSession {
       _connectedProxy = selected;
       _lastUp = 0;
       _lastDown = 0;
+      _retrySeconds = 10;
+      _cancelRetry();
       commonPrint.log(
         'EldenVPN connected: server=$serverId session=$_sessionId heartbeat=${_heartbeatSeconds}s',
       );
       _startTimer(ref);
+      _startUuidTimer(ref);
       // Mark this device online right away instead of waiting a full interval.
       unawaited(_sendHeartbeat(ref));
     } catch (_) {
@@ -198,6 +268,9 @@ class EldenVpnSession {
   Future<void> onDisconnect(WidgetRef ref) async {
     _timer?.cancel();
     _timer = null;
+    _cancelRetry();
+    _cancelUuidTimer();
+    _retrySeconds = 10;
     _connectedProxy = null;
     final sessionId = _sessionId;
     _sessionId = null;
@@ -255,10 +328,9 @@ class EldenVpnSession {
       return;
     }
     if (result['status'] != 200) {
-      if (result['status'] == 401) {
-        _sessionId = null;
-        _timer?.cancel();
-        _timer = null;
+      if (!finalBeat && result['status'] == 401) {
+        _handleSessionLost(ref);
+        return;
       }
       if (!finalBeat) {
         commonPrint.log(
@@ -271,9 +343,7 @@ class EldenVpnSession {
     if (data is! Map) return;
     if (!finalBeat && data['valid'] == false) {
       commonPrint.log('EldenVPN session invalid: ${data['reason']}');
-      _sessionId = null;
-      _timer?.cancel();
-      _timer = null;
+      _handleSessionLost(ref);
       return;
     }
     final nextSession = data['session_id'];
